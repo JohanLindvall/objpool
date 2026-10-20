@@ -1,0 +1,16 @@
+name: Usage question
+description: Ask about pool selection, ownership, resets, or memory behavior.
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: How can we help?
+      description: Describe what you want to achieve and what you have tried.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Code and context
+      description: A small example, your Go and objpool versions, and expected behavior help us answer.

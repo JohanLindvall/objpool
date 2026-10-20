@@ -10,18 +10,17 @@ import "sync"
 // rebuilds the element nearly every time, and the rebuilds' allocations feed
 // the very collection rate that evicts it.
 //
-// A FreeList never evicts, yet stays bounded without a cap: Get builds only
-// when the list is empty, so the number of elements never exceeds the peak
-// number checked out at once — for a fixed set of workers, the number of
-// workers, whose memory the process must afford at peak anyway. The price is
-// that memory stays at that peak: elements parked beyond current demand are
-// kept, not released.
+// A FreeList never evicts idle elements. When callers return only elements
+// obtained from this list, once per checkout, its idle count stays at or below
+// peak concurrent checkouts: Get builds only when the list is empty. maxIdle
+// can impose a lower idle count limit. The price of retention is that memory
+// stays at that peak: elements parked beyond current demand are kept.
 //
 // Nor does the list bound the memory each element retains. An element whose
 // footprint can ratchet upward (a burst grows its buffers; quieter traffic
 // never shrinks them) needs a trim policy at the caller, who drops the element
-// instead of putting it back — the list keeps whatever it is given, forever.
-// RatchetTrim is such a policy.
+// instead of putting it back. Retained elements stay until reused or the list
+// becomes unreachable. RatchetTrim is such a policy.
 //
 // A FreeList is safe for concurrent use; the elements it hands out are not
 // shared. Create one with NewFreeList: the zero value is not usable. A FreeList

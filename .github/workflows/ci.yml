@@ -4,6 +4,8 @@ on:
   push:
     branches: ['**'] # every branch; tag pushes don't trigger (so the tags this
     # workflow creates don't re-run CI)
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,19 +13,23 @@ permissions:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version: stable
       # Prebuilt binary (no source compile) + cached binary and lint cache.
       - name: Lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
-          version: v2.13.1
+          version: v2.14.0
 
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -32,28 +38,25 @@ jobs:
         # than aspirational, since raising it silently taxes every consumer.
         go: ['1.18', 'stable']
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version: ${{ matrix.go }}
-      # The coverage gate is the point: without it -cover only prints a number
-      # and the 100% rule in CLAUDE.md can lapse silently on a green build that
-      # then auto-tags itself as a release.
-      - name: Test
-        run: |
-          set -euo pipefail
-          go test -race -shuffle=on -coverprofile=cover.out ./...
-          pct=$(go tool cover -func=cover.out | awk '/^total:/ {print $3}' | tr -d '%')
-          awk -v p="$pct" 'BEGIN { if (p + 0 < 100) { printf "coverage %s%% is below the required 100%%\n", p; exit 1 } }'
-          echo "coverage $pct%"
+      - name: Check formatting, vet, race tests, and coverage
+        run: make check
+      - name: Compile and smoke-test benchmarks
+        run: go test -run '^$' -bench . -benchtime=1x ./...
 
   # On a green main build, bump the patch of the latest vX.Y.Z tag (the Go module
   # version convention). Patch only: a major bump would require a /vN module path,
   # and minor releases are deliberate, so make those by pushing the tag by hand.
   tag:
     needs: [lint, check]
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'JohanLindvall/objpool'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     # Serialize tagging. Without this, two pushes landing inside the CI window
     # both compute the same next tag: one wins and the other fails the build
     # under `set -e`, so that commit is never released.
@@ -63,7 +66,7 @@ jobs:
     permissions:
       contents: write # push the new tag
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # need full history and existing tags
       - name: Bump patch version tag

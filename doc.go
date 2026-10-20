@@ -14,11 +14,11 @@
 //
 // Pool suits many small, cheap elements: like sync.Pool, it may drop idle
 // elements at any time, so it never pins memory it no longer needs. FreeList
-// suits few, large, expensive ones: it never drops what it is given, so reuse
-// survives garbage collection, and its size is bounded by the peak number of
-// elements checked out at once. It does not bound the memory each element
-// retains; RatchetTrim decides when an element that a past burst inflated
-// should be dropped instead of reused.
+// suits few, large, expensive ones: retained idle elements survive garbage
+// collection. With balanced checkouts and returns, its idle count is bounded
+// by peak concurrent checkouts and optionally by maxIdle. It does not bound
+// the memory each element retains; RatchetTrim decides when an element that
+// a past burst inflated should be dropped instead of reused.
 //
 // # Element lifecycle
 //
@@ -32,4 +32,6 @@
 //
 // Get therefore never returns nil. Put ignores nil and does no work beyond
 // parking the element; the caller must not use an element after putting it back.
+// Return each checkout at most once. The callbacks can run concurrently for
+// different elements and must synchronize any shared state they capture.
 package objpool

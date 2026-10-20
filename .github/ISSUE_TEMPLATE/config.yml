@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: API reference and examples
+    url: https://pkg.go.dev/github.com/JohanLindvall/objpool
+    about: Browse the public API and executable examples.
+  - name: Report a security concern privately
+    url: https://github.com/JohanLindvall/objpool/security/policy
+    about: Follow the security policy instead of opening a public issue.

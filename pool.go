@@ -6,12 +6,12 @@ import "sync"
 // never needing a type assertion — and Put offers one back.
 //
 // It keeps sync.Pool's semantics, including the one that matters most: Put is a
-// hint, not storage. The runtime may drop a pooled element at any time, and
-// drops every idle one within two garbage collections, so nothing whose loss
-// would matter may live only in a Pool; see FreeList for elements too costly to
-// lose.
+// hint, not storage. The runtime may drop a pooled element at any time, so
+// nothing whose loss would matter may live only in a Pool; see FreeList for
+// elements too costly to lose.
 //
-// A Pool is safe for concurrent use; the elements it hands out are not shared.
+// A Pool is safe for concurrent use. Each checked-out element belongs to its
+// caller; callers must not use it after Put or return the same checkout twice.
 // Create one with New: the zero value is not usable. A Pool must not be copied
 // after first use.
 type Pool[T any] struct {
@@ -25,6 +25,8 @@ type Pool[T any] struct {
 // newFn runs whenever Get finds the pool empty, on the caller's goroutine, and
 // may capture whatever construction needs. It must return a ready, non-nil
 // element.
+// Both callbacks may run concurrently for different elements, so shared state
+// they capture must be synchronized by the caller.
 //
 // resetFn, when non-nil, rewinds a recycled element before Get hands it out,
 // which is what lets Get promise a clean element instead of leaving each call

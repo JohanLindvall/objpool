@@ -1,2 +1,4 @@
 .claude
 cover.out
+coverage.html
+*.test

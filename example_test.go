@@ -2,11 +2,28 @@ package objpool_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
+	"io"
 	"runtime"
 
 	"github.com/JohanLindvall/objpool"
 )
+
+func Example() {
+	buffers := objpool.New(
+		func() *bytes.Buffer { return new(bytes.Buffer) },
+		func(b *bytes.Buffer) error { b.Reset(); return nil },
+	)
+
+	buf := buffers.Get()
+	defer buffers.Put(buf)
+
+	buf.WriteString("hello, objpool")
+	fmt.Println(buf.String())
+
+	// Output: hello, objpool
+}
 
 func ExampleNew() {
 	buffers := objpool.New(
@@ -42,11 +59,55 @@ func ExampleNewFreeList() {
 		buf := buffers.Get()
 		buf.WriteString("payload")
 		buffers.Put(buf)
-		runtime.GC() // would empty a Pool; the FreeList keeps its element
+		runtime.GC() // may evict Pool objects; the FreeList keeps its element
 	}
 	fmt.Println("builds:", builds)
 
 	// Output: builds: 1
+}
+
+func ExampleNewFreeList_gzipWriter() {
+	writers := objpool.NewFreeList(8,
+		func() *gzip.Writer { return gzip.NewWriter(io.Discard) },
+		nil, // the caller supplies the destination after Get
+	)
+
+	compress := func(dst io.Writer, data []byte) error {
+		w := writers.Get()
+		w.Reset(dst)
+		if _, err := w.Write(data); err != nil {
+			return err // discard a writer whose work failed
+		}
+		if err := w.Close(); err != nil {
+			return err
+		}
+		w.Reset(io.Discard) // avoid retaining the caller's destination
+		writers.Put(w)
+		return nil
+	}
+
+	for _, message := range []string{"hello", "reused"} {
+		var compressed bytes.Buffer
+		if err := compress(&compressed, []byte(message)); err != nil {
+			panic(err)
+		}
+		reader, err := gzip.NewReader(&compressed)
+		if err != nil {
+			panic(err)
+		}
+		plain, err := io.ReadAll(reader)
+		if err != nil {
+			panic(err)
+		}
+		if err := reader.Close(); err != nil {
+			panic(err)
+		}
+		fmt.Println(string(plain))
+	}
+
+	// Output:
+	// hello
+	// reused
 }
 
 func ExampleRatchetTrim() {

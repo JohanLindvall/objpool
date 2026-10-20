@@ -1,0 +1,44 @@
+name: Bug report
+description: Report unexpected behavior with a reproducible example.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve objpool. Please search existing issues first.
+        For security concerns, follow [SECURITY.md](https://github.com/JohanLindvall/objpool/blob/main/SECURITY.md).
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Include a small Go program or test and the command to run it.
+      render: go
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: objpool version
+      description: Run go list -m github.com/JohanLindvall/objpool in your module, or provide the commit.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Go version and platform
+      description: Paste the output of go version and go env GOOS GOARCH CGO_ENABLED.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional context
+      description: Include race reports or benchmark output if relevant. Remove private data.

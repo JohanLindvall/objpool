@@ -1,171 +1,169 @@
 # objpool
 
-Typed object pools for Go.
+**Type-safe object reuse for Go, with control over what survives garbage collection.**
 
-- **`Pool[T]`** is a statically typed wrapper over `sync.Pool`: `Get` returns a
-  ready `*T`, never nil, with no type assertion.
-- **`FreeList[T]`** is its GC-proof counterpart, for few, large elements too
-  costly to lose to a garbage collection.
-- **`RatchetTrim`** is a drop policy for pooled elements holding on to memory
-  that a past burst made them grow.
+[![CI](https://github.com/JohanLindvall/objpool/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JohanLindvall/objpool/actions/workflows/ci.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/JohanLindvall/objpool.svg)](https://pkg.go.dev/github.com/JohanLindvall/objpool)
+[![Go 1.18+](https://img.shields.io/badge/Go-1.18%2B-00ADD8?logo=go&logoColor=white)](go.mod)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-```go
-buffers := objpool.New(
-	func() *bytes.Buffer { return new(bytes.Buffer) },     // build on a miss
-	func(b *bytes.Buffer) error { b.Reset(); return nil }, // rewind on reuse
-)
+Reuse buffers, encoders, and scratch objects without repeating type assertions
+or reset logic at every call site. `objpool` provides three small building blocks:
 
-buf := buffers.Get() // a ready, empty *bytes.Buffer
-defer buffers.Put(buf)
-```
+- **`Pool[T]`** wraps `sync.Pool`. `Get` returns a ready `*T`, never nil.
+- **`FreeList[T]`** keeps idle objects across garbage collections, with an
+  optional limit on how many it retains.
+- **`RatchetTrim`** helps you retire objects whose buffers stayed oversized
+  after a burst of traffic.
 
-## Install
+Both pools support concurrent callers. The library uses only the Go standard
+library at runtime.
+
+[Quick start](#quick-start) · [Choosing a pool](#choosing-a-pool) ·
+[Usage guide](docs/guide.md) · [Benchmarks](docs/benchmarks.md) ·
+[Contributing](CONTRIBUTING.md)
+
+## Quick start
+
+Requires **Go 1.18 or later**. Inside your Go module:
 
 ```sh
 go get github.com/JohanLindvall/objpool
 ```
 
-Requires Go 1.18 or later.
-
-## Why
-
-`sync.Pool` is untyped, so every call site repeats two decisions: the type
-assertion on `Get`, and what to do when the pool is empty — and call sites that
-each make them on their own drift apart. Folding the element type into the pool
-makes `Get` return a ready `*T`: a mis-asserted type becomes a compile error,
-and the empty-pool path cannot be forgotten. The same goes for rewinding a
-recycled element: the pool does it, so no call site can forget to.
-
-## The element contract
-
-Both pools are built from the same two functions:
-
-- **`newFn func() *T`** builds an element whenever `Get` has none to reuse. It
-  runs on the caller's goroutine and must return a ready, non-nil element.
-- **`resetFn func(*T) error`** rewinds a *recycled* element before `Get`
-  returns it. It never runs on a freshly built element, so required setup
-  belongs in `newFn`. Pass `nil` when there is nothing to rewind, or when
-  rewinding needs an argument only the call site has — a pooled `gzip.Writer`
-  is reset onto its destination by the caller, after `Get`.
-
-The reset runs in `Get`, not `Put`, on purpose: a reset that fails can then be
-answered with a fresh element. Returning an error from `resetFn` declares the
-element unfit to reuse; `Get` drops it and builds a replacement, and the caller
-never sees the error. So `Get` never returns nil, and never a half-rewound
-element.
-
-That guarantee rests on `newFn`, so breaking it fails early and loudly: the
-constructor panics on a nil `newFn` — at construction, typically program start,
-rather than on the first miss under load — and `Get` panics if `newFn` returns
-nil, naming the cause instead of handing back a nil that dereferences in
-unrelated code. `Put(nil)` is ignored.
-
-Both pools are safe for concurrent use; the elements they hand out are not
-shared. Create them with their constructors — the zero values are not usable —
-and do not copy them after first use.
-
-## Pool
-
-`Pool[T]` keeps `sync.Pool`'s semantics, including the one that matters most:
-`Put` is a hint, not storage. The runtime may drop a pooled element at any
-time, and drops every idle one within two garbage collections, so nothing whose
-loss would matter may live only in a `Pool`.
-
-That is the right trade for many small, cheap elements. It silently defeats
-reuse, though, once collections outpace an element's use cycle: at a high
-allocation rate the collector runs several times per cycle, so a large element
-is rebuilt nearly every time — and the rebuilds' allocations then drive the very
-collections that evict it. That is what `FreeList` is for.
-
-## FreeList
-
-`FreeList[T]` never drops an element it is given: a parked element survives any
-number of collections, and `Get` hands back the most recently parked one.
+Save this as `main.go`, then run `go run .`:
 
 ```go
-buffers := objpool.NewFreeList(64, // park at most 64 idle buffers
-	func() *bytes.Buffer { return bytes.NewBuffer(make([]byte, 0, 1<<20)) },
-	func(b *bytes.Buffer) error { b.Reset(); return nil }, // keeps the capacity
-)
-```
+package main
 
-It needs no cap to stay bounded: `Get` builds only when the list is empty, so
-the number of elements never exceeds the peak number checked out at once. The
-price is that memory stays at that peak. `maxIdle` is defense in depth on top: a
-`Put` that finds `maxIdle` elements already parked drops its element
-(`maxIdle <= 0` means no limit). Set it well above peak concurrency, or it
-reintroduces the rebuild churn the list exists to prevent.
+import (
+	"bytes"
+	"fmt"
 
-Reuse is the whole point, so a reset must keep the capacity the list exists to
-keep warm: truncate a buffer to length zero; don't replace it.
-
-## RatchetTrim
-
-A `FreeList` keeps whatever it is given, forever — including buffers that a
-burst grew and the quieter traffic after it never uses again. `RatchetTrim`
-decides, at release, when such an element should be dropped instead of put
-back:
-
-```go
-type scratch struct {
-	buf  []byte
-	trim objpool.RatchetTrim // one policy per element
-}
-
-scratches := objpool.NewFreeList(0,
-	func() *scratch { return &scratch{trim: objpool.DefaultRatchetTrim()} },
-	func(s *scratch) error { s.buf = s.buf[:0]; return nil },
+	"github.com/JohanLindvall/objpool"
 )
 
-// release puts s back, unless its buffer has sat mostly unused for too long.
-release := func(s *scratch) {
-	if s.trim.Due(cap(s.buf), len(s.buf)) {
-		return // drop: the garbage collector reclaims the oversized buffer
-	}
-	scratches.Put(s)
+func main() {
+	buffers := objpool.New(
+		func() *bytes.Buffer { return new(bytes.Buffer) },
+		func(b *bytes.Buffer) error { b.Reset(); return nil },
+	)
+
+	buf := buffers.Get()
+	defer buffers.Put(buf)
+
+	buf.WriteString("hello, objpool")
+	fmt.Println(buf.String())
 }
 ```
 
-A cycle is *wasteful* when the element retains at least `Floor` bytes and more
-than `Factor` times what the cycle used; `Strikes` consecutive wasteful cycles
-make `Due` report drop, and one honest cycle resets the count. So a burst is
-forgiven quickly, while a footprint nothing uses any more is released within a
-few cycles. `DefaultRatchetTrim` drops an element retaining at least 16 MiB once
-it has used less than a quarter of its footprint for 8 consecutive cycles; the
-zero value never trims.
+Output:
 
-## Choosing
+```text
+hello, objpool
+```
 
-| | `Pool[T]` | `FreeList[T]` |
+Create the pool once and share it across operations. Each operation gets an
+object, uses it, then returns it exactly once. Recycled objects are reset by
+`Get`, so every caller receives a ready object.
+
+The [executable examples](example_test.go) also cover reuse across garbage
+collections, compression writers, and trimming. Run them from a checkout with
+`go test -run Example -v ./...`.
+
+## Choosing a pool
+
+| Need | Use | Tradeoff |
 | --- | --- | --- |
-| Built on | `sync.Pool` | a mutex-guarded LIFO stack |
-| Idle elements | dropped at the runtime's discretion, all within two GCs | kept until drawn |
-| Bounded by | garbage collection | peak concurrent checkouts, and optionally `maxIdle` |
-| `Put` is | a hint | a guarantee, up to `maxIdle` |
-| Suits | many small, cheap elements | few large, expensive-to-rebuild elements |
+| Reuse temporary objects that are cheap to rebuild | `Pool[T]` | The runtime may discard idle objects at any time. |
+| Keep expensive objects warm across garbage collections | `FreeList[T]` | Idle objects retain memory until reused or the list becomes unreachable. |
+| Drop buffers that stay oversized after a burst | Either pool + `RatchetTrim` | Your release code decides whether to return the object. |
 
-## API overview
+`Pool[T]` has the same retention contract as
+[`sync.Pool`](https://pkg.go.dev/sync#Pool). Its purpose is typed access and
+centralized initialization and reset.
 
-| Symbol | Description |
+`FreeList[T]` uses a mutex-protected stack and returns the most recently returned
+object. Set `maxIdle` to limit idle object count; it does **not** limit concurrent
+checkouts or total memory:
+
+```go
+buffers := objpool.NewFreeList(64,
+	func() *bytes.Buffer { return bytes.NewBuffer(make([]byte, 0, 1<<20)) },
+	func(b *bytes.Buffer) error { b.Reset(); return nil },
+)
+```
+
+Here, up to 64 idle buffers keep their capacity across garbage collections.
+`maxIdle <= 0` means no idle limit. A buffer can grow beyond its initial 1 MiB;
+see the [memory and trimming guide](docs/guide.md#controlling-retained-memory).
+
+Profile before adding a pool: allocating a small, short-lived value may already
+be inexpensive. These are reuse pools for in-memory objects; they do not provide
+connection management, cleanup callbacks, or a concurrency limit.
+
+## The lifecycle in five rules
+
+1. **Build ready objects.** `newFn` must return a ready, non-nil `*T`. A nil
+   constructor function panics immediately; a nil result panics during `Get`.
+2. **Reset on reuse.** `resetFn` runs during `Get` only for recycled objects.
+   Pass `nil` if no reset is needed. A reset error discards the object and
+   builds a replacement; the error is not returned to the caller.
+3. **Own one checkout at a time.** Stop using an object and anything that aliases
+   its storage after `Put`. Return each checkout at most once. `Put(nil)` is safe.
+4. **Keep callbacks safe for concurrent calls.** Pools synchronize storage;
+   callbacks run on the calling goroutine and can run concurrently for different
+   objects. The objects themselves are not made safe for concurrent use.
+5. **Use the constructors.** Pool zero values are not usable. Do not copy a pool
+   after first use.
+
+`Put` does not clear contents. If data must be cleared immediately, do that
+before returning the object. The [usage guide](docs/guide.md) explains ownership,
+reset errors, caller-supplied reset arguments, and memory retention.
+
+## API at a glance
+
+| Symbol | Purpose |
 | --- | --- |
-| `New(newFn, resetFn) *Pool[T]` | Create a `Pool`. |
-| `(*Pool[T]) Get() *T` | A recycled element, rewound, or a fresh one. Never nil. |
-| `(*Pool[T]) Put(v *T)` | Offer `v` back for reuse. |
-| `NewFreeList(maxIdle, newFn, resetFn) *FreeList[T]` | Create a `FreeList`. |
-| `(*FreeList[T]) Get() *T` | The most recently parked element, rewound, or a fresh one. Never nil. |
-| `(*FreeList[T]) Put(v *T)` | Park `v`, or drop it past `maxIdle`. |
-| `RatchetTrim` | Drop policy with `Floor`, `Factor` and `Strikes`; one per element. |
-| `DefaultRatchetTrim() RatchetTrim` | A 16 MiB floor, factor 4, 8 strikes. |
-| `(*RatchetTrim) Due(retained, used int) bool` | Record a cycle; report whether to drop the element. |
+| `New[T](newFn, resetFn)` | Create a typed `Pool[T]`. |
+| `NewFreeList[T](maxIdle, newFn, resetFn)` | Create a `FreeList[T]` with an optional idle limit. |
+| `Get() *T` / `Put(*T)` | Check out a ready object / return it for reuse. |
+| `DefaultRatchetTrim()` | Create a policy with a 16 MiB floor, factor 4, and 8 strikes. |
+| `(*RatchetTrim).Due(retained, used)` | Record one use cycle and decide whether to drop the object. |
 
-The [package documentation](https://pkg.go.dev/github.com/JohanLindvall/objpool)
-has the full contracts and runnable examples.
+See [Go Reference](https://pkg.go.dev/github.com/JohanLindvall/objpool) for full
+signatures, contracts, and examples.
 
-## Releases
+## Performance
 
-CI tags every green commit on `main` with the next patch version; minor and
-major versions are tagged by hand.
+The repository includes allocation, `sync.Pool`, `Pool`, and `FreeList`
+benchmarks with both serial and parallel workloads:
 
-## License
+```sh
+go test -run '^$' -bench . -benchmem ./...
+```
 
-[MIT](LICENSE)
+Use the [benchmark guide](docs/benchmarks.md) to reproduce results and compare
+changes. Throughput and memory savings depend on object size, concurrency, and
+garbage collection frequency.
+
+## Help and contributing
+
+Questions, bug reports, documentation fixes, and realistic benchmark cases are
+welcome. [Open an issue](https://github.com/JohanLindvall/objpool/issues/new/choose)
+or read the [contribution guide](CONTRIBUTING.md) to get started.
+
+Please follow the [code of conduct](CODE_OF_CONDUCT.md) and use the
+[security policy](SECURITY.md) for private vulnerability reports.
+
+Maintained by [Johan Lindvall](https://github.com/JohanLindvall).
+If objpool helps your project, a star helps other Go developers discover it.
+
+## Versions and license
+
+[Version tags](https://github.com/JohanLindvall/objpool/tags) are available to Go
+modules. CI tags each passing commit on `main` with the next patch version;
+minor and major versions are chosen by the maintainer. During `v0`, APIs may
+change between releases, so review changes when updating.
+
+Released under the [MIT license](LICENSE).
